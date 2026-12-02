@@ -1,0 +1,258 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 1 / Global Safety Net: Default-deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Global Primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerified() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // Validation Blueprint: LynkTransaction
+    function isValidLynkTransaction(data, userId) {
+      return data.keys().hasAll([
+          'ownerId',
+          'referenceId',
+          'productTitle',
+          'buyerName',
+          'buyerEmail',
+          'buyerPhone',
+          'amount',
+          'paymentMethod',
+          'source',
+          'verifiedSignature',
+          'supportStatus',
+          'autoReplyText',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'referenceId',
+          'productTitle',
+          'buyerName',
+          'buyerEmail',
+          'buyerPhone',
+          'amount',
+          'paymentMethod',
+          'source',
+          'verifiedSignature',
+          'supportStatus',
+          'autoReplyText',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId == request.auth.uid && data.ownerId == userId
+        && data.referenceId is string && data.referenceId.size() >= 3 && data.referenceId.size() <= 80 && data.referenceId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.productTitle is string && data.productTitle.size() >= 2 && data.productTitle.size() <= 160
+        && data.buyerName is string && data.buyerName.size() >= 1 && data.buyerName.size() <= 120
+        && data.buyerEmail is string && data.buyerEmail.size() <= 160
+        && data.buyerPhone is string && data.buyerPhone.size() <= 32
+        && data.amount is number && data.amount >= 0 && data.amount <= 1000000000
+        && data.paymentMethod is string && data.paymentMethod.size() >= 1 && data.paymentMethod.size() <= 40
+        && data.source is string && data.source in ['lynk_webhook', 'simulator']
+        && data.verifiedSignature is bool
+        && data.supportStatus is string && data.supportStatus in ['pending', 'auto_replied', 'resolved']
+        && data.autoReplyText is string && data.autoReplyText.size() <= 1000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: LynkProject
+    function isValidLynkProject(data, userId) {
+      return data.keys().hasAll([
+          'ownerId',
+          'title',
+          'lynkSlug',
+          'category',
+          'price',
+          'targetSales',
+          'currentSales',
+          'currentStage',
+          'priority',
+          'curationProgress',
+          'marketingProgress',
+          'transactionsProgress',
+          'supportProgress',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'title',
+          'lynkSlug',
+          'category',
+          'price',
+          'targetSales',
+          'currentSales',
+          'currentStage',
+          'priority',
+          'curationProgress',
+          'marketingProgress',
+          'transactionsProgress',
+          'supportProgress',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId == request.auth.uid && data.ownerId == userId
+        && data.title is string && data.title.size() >= 3 && data.title.size() <= 160
+        && data.lynkSlug is string && data.lynkSlug.size() >= 3 && data.lynkSlug.size() <= 160
+        && data.category is string && data.category in ['E-Book', 'Template Notion', 'Kelas Mini', 'Preset & Aset', 'Bundle Digital']
+        && data.price is number && data.price >= 10000 && data.price <= 1000000000
+        && data.targetSales is number && data.targetSales >= 10 && data.targetSales <= 1000000
+        && data.currentSales is number && data.currentSales >= 0 && data.currentSales <= 1000000
+        && data.currentStage is string && data.currentStage in ['curation', 'marketing', 'transactions', 'support', 'completed']
+        && data.priority is string && data.priority in ['Tinggi', 'Normal']
+        && data.curationProgress is number && data.curationProgress >= 0 && data.curationProgress <= 100
+        && data.marketingProgress is number && data.marketingProgress >= 0 && data.marketingProgress <= 100
+        && data.transactionsProgress is number && data.transactionsProgress >= 0 && data.transactionsProgress <= 100
+        && data.supportProgress is number && data.supportProgress >= 0 && data.supportProgress <= 100
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: StoreIntegration
+    function isValidStoreIntegration(data, userId) {
+      return data.keys().hasAll([
+          'ownerId',
+          'storeSlug',
+          'autoSupportReply',
+          'autoOptimize',
+          'whatsappTemplate',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'storeSlug',
+          'autoSupportReply',
+          'autoOptimize',
+          'whatsappTemplate',
+          'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId == request.auth.uid && data.ownerId == userId
+        && data.storeSlug is string && data.storeSlug.size() >= 2 && data.storeSlug.size() <= 64 && data.storeSlug.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.autoSupportReply is bool
+        && data.autoOptimize is bool
+        && data.whatsappTemplate is string && data.whatsappTemplate.size() <= 500
+        && data.updatedAt is timestamp;
+    }
+
+    // Collection: /users/{userId}/transactions/{txId} (Contains buyer PII — strictly owner-only)
+    match /users/{userId}/transactions/{txId} {
+      allow get: if isOwner(userId) && isValidId(userId) && isValidId(txId)
+        && existing().ownerId == request.auth.uid;
+
+      allow list: if isOwner(userId) && isValidId(userId)
+        && existing().ownerId == request.auth.uid;
+
+      allow create: if isOwner(userId) && isValidId(userId) && isValidId(txId)
+        && isValidLynkTransaction(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isOwner(userId) && isValidId(userId) && isValidId(txId)
+        && isValidLynkTransaction(incoming(), userId)
+        && existing().ownerId == request.auth.uid
+        && existing().supportStatus != 'resolved'
+        && incoming().ownerId == existing().ownerId
+        && incoming().referenceId == existing().referenceId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['supportStatus', 'autoReplyText', 'updatedAt'])
+        );
+
+      allow delete: if isOwner(userId) && isValidId(userId) && isValidId(txId)
+        && existing().ownerId == request.auth.uid;
+    }
+
+    // Collection: /users/{userId}/projects/{projectId}
+    match /users/{userId}/projects/{projectId} {
+      allow get: if isOwner(userId) && isValidId(userId) && isValidId(projectId)
+        && existing().ownerId == request.auth.uid;
+
+      allow list: if isOwner(userId) && isValidId(userId)
+        && existing().ownerId == request.auth.uid;
+
+      allow create: if isOwner(userId) && isValidId(userId) && isValidId(projectId)
+        && isValidLynkProject(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isOwner(userId) && isValidId(userId) && isValidId(projectId)
+        && isValidLynkProject(incoming(), userId)
+        && existing().ownerId == request.auth.uid
+        && existing().currentStage != 'completed'
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'currentSales',
+            'currentStage',
+            'curationProgress',
+            'marketingProgress',
+            'transactionsProgress',
+            'supportProgress',
+            'updatedAt'
+          ])
+        );
+
+      allow delete: if isOwner(userId) && isValidId(userId) && isValidId(projectId)
+        && existing().ownerId == request.auth.uid;
+    }
+
+    // Collection: /users/{userId}/settings/{settingId}
+    match /users/{userId}/settings/{settingId} {
+      allow get: if isOwner(userId) && isValidId(userId) && isValidId(settingId)
+        && existing().ownerId == request.auth.uid;
+
+      allow list: if false;
+
+      allow create: if isOwner(userId) && isValidId(userId) && isValidId(settingId)
+        && isValidStoreIntegration(incoming(), userId)
+        && incoming().updatedAt == request.time;
+
+      allow update: if isOwner(userId) && isValidId(userId) && isValidId(settingId)
+        && isValidStoreIntegration(incoming(), userId)
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'storeSlug',
+            'autoSupportReply',
+            'autoOptimize',
+            'whatsappTemplate',
+            'updatedAt'
+          ])
+        );
+
+      allow delete: if false;
+    }
+  }
+}

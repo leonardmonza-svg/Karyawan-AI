@@ -1,0 +1,224 @@
+{
+  "entities": {
+    "LynkTransaction": {
+      "title": "LynkTransaction",
+      "description": "Transaksi produk digital masuk dari webhook Lynk.id yang tersimpan per pemilik toko.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "referenceId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 80,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "productTitle": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 160
+        },
+        "buyerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "buyerEmail": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 160
+        },
+        "buyerPhone": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "amount": {
+          "type": "number"
+        },
+        "paymentMethod": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "source": {
+          "type": "string",
+          "enum": ["lynk_webhook", "simulator"]
+        },
+        "verifiedSignature": {
+          "type": "boolean"
+        },
+        "supportStatus": {
+          "type": "string",
+          "enum": ["pending", "auto_replied", "resolved"]
+        },
+        "autoReplyText": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "referenceId",
+        "productTitle",
+        "buyerName",
+        "buyerEmail",
+        "buyerPhone",
+        "amount",
+        "paymentMethod",
+        "source",
+        "verifiedSignature",
+        "supportStatus",
+        "autoReplyText",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "LynkProject": {
+      "title": "LynkProject",
+      "description": "Proyek produk digital Lynk.id yang dikerjakan kolaboratif oleh 4 divisi karyawan AI.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 160
+        },
+        "lynkSlug": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 160
+        },
+        "category": {
+          "type": "string",
+          "enum": ["E-Book", "Template Notion", "Kelas Mini", "Preset & Aset", "Bundle Digital"]
+        },
+        "price": {
+          "type": "number"
+        },
+        "targetSales": {
+          "type": "number"
+        },
+        "currentSales": {
+          "type": "number"
+        },
+        "currentStage": {
+          "type": "string",
+          "enum": ["curation", "marketing", "transactions", "support", "completed"]
+        },
+        "priority": {
+          "type": "string",
+          "enum": ["Tinggi", "Normal"]
+        },
+        "curationProgress": {
+          "type": "number"
+        },
+        "marketingProgress": {
+          "type": "number"
+        },
+        "transactionsProgress": {
+          "type": "number"
+        },
+        "supportProgress": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "title",
+        "lynkSlug",
+        "category",
+        "price",
+        "targetSales",
+        "currentSales",
+        "currentStage",
+        "priority",
+        "curationProgress",
+        "marketingProgress",
+        "transactionsProgress",
+        "supportProgress",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "StoreIntegration": {
+      "title": "StoreIntegration",
+      "description": "Pengaturan koneksi toko Lynk.id dan otomatisasi divisi untuk pemilik akun.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "storeSlug": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "autoSupportReply": {
+          "type": "boolean"
+        },
+        "autoOptimize": {
+          "type": "boolean"
+        },
+        "whatsappTemplate": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "storeSlug",
+        "autoSupportReply",
+        "autoOptimize",
+        "whatsappTemplate",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/transactions/{txId}": {
+      "schema": { "$ref": "#/entities/LynkTransaction" },
+      "description": "Private Lynk.id buyer transactions owned exclusively by userId (contains buyer PII)."
+    },
+    "/users/{userId}/projects/{projectId}": {
+      "schema": { "$ref": "#/entities/LynkProject" },
+      "description": "Private Lynk.id digital product projects owned exclusively by userId."
+    },
+    "/users/{userId}/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/StoreIntegration" },
+      "description": "Private Lynk.id store integration settings owned exclusively by userId."
+    }
+  }
+}

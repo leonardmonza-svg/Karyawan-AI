@@ -1,0 +1,6 @@
+{
+  "name": "KantorLynk — Kantor Virtual Tim Karyawan AI untuk Lynk.id",
+  "description": "Simulasi kantor virtual interaktif dengan tim karyawan AI kolaboratif lintas divisi pemasaran digital, kurasi konten produk, manajemen transaksi, dan dukungan pelanggan otomatis untuk bisnis produk digital di Lynk.id.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
