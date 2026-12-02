@@ -164,7 +164,7 @@ service cloud.firestore {
     // Collection: /users/{userId}/transactions/{txId} (Contains buyer PII — strictly owner-only)
     match /users/{userId}/transactions/{txId} {
       allow get: if isOwner(userId) && isValidId(userId) && isValidId(txId)
-        && existing().ownerId == request.auth.uid;
+        && (resource == null || existing().ownerId == request.auth.uid);
 
       allow list: if isOwner(userId) && isValidId(userId)
         && existing().ownerId == request.auth.uid;
@@ -193,7 +193,7 @@ service cloud.firestore {
     // Collection: /users/{userId}/projects/{projectId}
     match /users/{userId}/projects/{projectId} {
       allow get: if isOwner(userId) && isValidId(userId) && isValidId(projectId)
-        && existing().ownerId == request.auth.uid;
+        && (resource == null || existing().ownerId == request.auth.uid);
 
       allow list: if isOwner(userId) && isValidId(userId)
         && existing().ownerId == request.auth.uid;
@@ -229,7 +229,7 @@ service cloud.firestore {
     // Collection: /users/{userId}/settings/{settingId}
     match /users/{userId}/settings/{settingId} {
       allow get: if isOwner(userId) && isValidId(userId) && isValidId(settingId)
-        && existing().ownerId == request.auth.uid;
+        && (resource == null || existing().ownerId == request.auth.uid);
 
       allow list: if false;
 

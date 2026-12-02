@@ -11,21 +11,30 @@ import {
   AlertCircle,
   Loader2,
   Save,
+  ExternalLink,
+  RefreshCw,
 } from 'lucide-react';
 import { User } from 'firebase/auth';
 import { LynkWebhookOrder, Project } from '../types/office';
-import { StoreIntegrationSettings } from '../lib/firebase';
+import {
+  formatFirebaseAuthError,
+  FormattedAuthError,
+  sanitizeStoreSlug,
+  StoreIntegrationSettings,
+} from '../lib/firebase';
 import { formatRupiah } from '../utils/format';
 
 interface LynkIntegrationViewProps {
   user: User | null;
   authLoading: boolean;
   firestoreConnected: boolean;
+  firestoreSyncError: string | null;
   projects: Project[];
   webhookOrders: LynkWebhookOrder[];
   storeSettings: StoreIntegrationSettings;
   onSignIn: () => Promise<void>;
   onSignOut: () => Promise<void>;
+  onRetryFirestoreSync: () => void;
   onSaveSettings: (next: StoreIntegrationSettings) => Promise<void>;
   onMarkOrderResolved: (orderId: string, replyText: string) => Promise<void>;
   onSimulatedOrderReceived: (order: LynkWebhookOrder) => void;
@@ -35,6 +44,7 @@ interface ServerIntegrationStatus {
   merchantKeyConfigured: boolean;
   storeSlug: string;
   webhookPath: string;
+  appUrl?: string;
   recentEventsCount: number;
 }
 
@@ -42,11 +52,13 @@ export const LynkIntegrationView: React.FC<LynkIntegrationViewProps> = ({
   user,
   authLoading,
   firestoreConnected,
+  firestoreSyncError,
   projects,
   webhookOrders,
   storeSettings,
   onSignIn,
   onSignOut,
+  onRetryFirestoreSync,
   onSaveSettings,
   onMarkOrderResolved,
   onSimulatedOrderReceived,
@@ -59,7 +71,10 @@ export const LynkIntegrationView: React.FC<LynkIntegrationViewProps> = ({
   const [autoReplyInput, setAutoReplyInput] = useState(storeSettings.autoSupportReply);
   const [templateInput, setTemplateInput] = useState(storeSettings.whatsappTemplate);
   const [savingSettings, setSavingSettings] = useState(false);
-  const [settingsSavedMsg, setSettingsSavedMsg] = useState<string | null>(null);
+  const [settingsFeedback, setSettingsFeedback] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
 
   // Simulator form
   const [simProduct, setSimProduct] = useState(
@@ -75,13 +90,20 @@ export const LynkIntegrationView: React.FC<LynkIntegrationViewProps> = ({
     type: 'success' | 'error';
     text: string;
   } | null>(null);
-  const [authError, setAuthError] = useState<string | null>(null);
+  const [authError, setAuthError] = useState<FormattedAuthError | null>(null);
+  const [isAuthActionPending, setIsAuthActionPending] = useState(false);
 
   useEffect(() => {
     setSlugInput(storeSettings.storeSlug);
     setAutoReplyInput(storeSettings.autoSupportReply);
     setTemplateInput(storeSettings.whatsappTemplate);
   }, [storeSettings]);
+
+  useEffect(() => {
+    if (user) {
+      setAuthError(null);
+    }
+  }, [user]);
 
   useEffect(() => {
     let active = true;
@@ -98,10 +120,13 @@ export const LynkIntegrationView: React.FC<LynkIntegrationViewProps> = ({
     };
   }, [webhookOrders.length]);
 
-  const webhookUrl =
-    typeof window !== 'undefined'
-      ? `${window.location.origin}/api/webhooks/lynk`
-      : '/api/webhooks/lynk';
+  const baseOrigin =
+    serverStatus?.appUrl && serverStatus.appUrl.length > 0
+      ? serverStatus.appUrl
+      : typeof window !== 'undefined'
+        ? window.location.origin
+        : '';
+  const webhookUrl = `${baseOrigin}/api/webhooks/lynk`;
 
   const handleCopyWebhook = async () => {
     try {
@@ -124,20 +149,29 @@ export const LynkIntegrationView: React.FC<LynkIntegrationViewProps> = ({
   const handleSettingsSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setSavingSettings(true);
-    setSettingsSavedMsg(null);
+    setSettingsFeedback(null);
     try {
       await onSaveSettings({
-        storeSlug: slugInput.replace(/[^a-zA-Z0-9_\-]/g, '').slice(0, 64) || 'kantorlynk',
+        storeSlug: sanitizeStoreSlug(slugInput),
         autoSupportReply: autoReplyInput,
         autoOptimize: storeSettings.autoOptimize,
         whatsappTemplate: templateInput.slice(0, 500),
       });
-      setSettingsSavedMsg(
-        user
-          ? 'Pengaturan toko tersimpan ke Firestore & lokal.'
-          : 'Pengaturan toko tersimpan lokal. Masuk dengan Google untuk sinkronisasi cloud.'
-      );
-      setTimeout(() => setSettingsSavedMsg(null), 3500);
+      setSettingsFeedback({
+        type: 'success',
+        text: user
+          ? 'Pengaturan toko tersimpan ke Cloud Firestore & lokal.'
+          : 'Pengaturan toko tersimpan lokal. Masuk dengan Google untuk sinkronisasi cloud.',
+      });
+      setTimeout(() => setSettingsFeedback(null), 4000);
+    } catch (err) {
+      setSettingsFeedback({
+        type: 'error',
+        text:
+          err instanceof Error
+            ? err.message
+            : 'Gagal menyimpan pengaturan ke Firestore. Data tetap tersimpan lokal.',
+      });
     } finally {
       setSavingSettings(false);
     }
@@ -193,7 +227,9 @@ export const LynkIntegrationView: React.FC<LynkIntegrationViewProps> = ({
   };
 
   const handleAuthClick = async () => {
+    if (isAuthActionPending) return;
     setAuthError(null);
+    setIsAuthActionPending(true);
     try {
       if (user) {
         await onSignOut();
@@ -201,11 +237,18 @@ export const LynkIntegrationView: React.FC<LynkIntegrationViewProps> = ({
         await onSignIn();
       }
     } catch (err) {
-      setAuthError(
-        err instanceof Error ? err.message : 'Proses autentikasi Google gagal atau dibatalkan.'
-      );
+      setAuthError(formatFirebaseAuthError(err));
+    } finally {
+      setIsAuthActionPending(false);
     }
   };
+
+  const currentPageHref =
+    serverStatus?.appUrl && serverStatus.appUrl.length > 0
+      ? serverStatus.appUrl
+      : typeof window !== 'undefined'
+        ? window.location.href
+        : '/';
 
   return (
     <div className="space-y-6">
@@ -216,10 +259,18 @@ export const LynkIntegrationView: React.FC<LynkIntegrationViewProps> = ({
           <div>
             <div className="flex items-center justify-between gap-2">
               <p className="text-xs font-medium text-slate-500">Database Cloud (Firestore)</p>
-              <Cloud className="h-4 w-4 text-slate-400" />
+              <Cloud
+                className={`h-4 w-4 ${
+                  user && !firestoreSyncError ? 'text-emerald-700' : 'text-slate-400'
+                }`}
+              />
             </div>
             <p className="mt-1.5 text-sm font-bold text-slate-900">
-              {user ? 'Tersinkron ke Akun Google' : 'Mode Lokal (Belum Masuk Cloud)'}
+              {user
+                ? firestoreSyncError
+                  ? 'Masuk Google · Perlu Sinkron Ulang'
+                  : 'Tersinkron ke Akun Google'
+                : 'Mode Lokal (Belum Masuk Cloud)'}
             </p>
             <p className="mt-1 text-xs text-slate-600 truncate">
               {user
@@ -231,25 +282,67 @@ export const LynkIntegrationView: React.FC<LynkIntegrationViewProps> = ({
           <div className="space-y-2">
             <button
               type="button"
-              disabled={authLoading}
+              disabled={authLoading || isAuthActionPending}
               onClick={handleAuthClick}
-              className={`inline-flex w-full items-center justify-center gap-2 rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
+              className={`inline-flex w-full items-center justify-center gap-2 rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap disabled:opacity-60 ${
                 user
                   ? 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
                   : 'bg-slate-900 text-white hover:bg-slate-800'
               }`}
             >
-              {user ? <LogOut className="h-3.5 w-3.5" /> : <LogIn className="h-3.5 w-3.5" />}
+              {isAuthActionPending ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : user ? (
+                <LogOut className="h-3.5 w-3.5" />
+              ) : (
+                <LogIn className="h-3.5 w-3.5" />
+              )}
               {authLoading
                 ? 'Memuat Sesi...'
-                : user
-                  ? 'Keluar dari Sinkronisasi Cloud'
-                  : 'Masuk dengan Google (Aktifkan Firestore)'}
+                : isAuthActionPending
+                  ? user
+                    ? 'Mengeluarkan...'
+                    : 'Menghubungkan ke Google...'
+                  : user
+                    ? 'Keluar dari Sinkronisasi Cloud'
+                    : 'Masuk dengan Google (Aktifkan Firestore)'}
             </button>
+
             {authError && (
-              <p role="alert" className="text-[11px] text-red-700">
-                {authError}
-              </p>
+              <div
+                role="alert"
+                className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-[11px] leading-relaxed text-red-800 space-y-1.5"
+              >
+                <p>{authError.message}</p>
+                {authError.suggestNewTab && (
+                  <a
+                    href={currentPageHref}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 font-semibold text-red-900 underline underline-offset-2 hover:text-red-700"
+                  >
+                    Buka Aplikasi di Tab Baru
+                    <ExternalLink className="h-3 w-3" />
+                  </a>
+                )}
+              </div>
+            )}
+
+            {firestoreSyncError && (
+              <div
+                role="alert"
+                className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] leading-relaxed text-amber-900 space-y-1.5"
+              >
+                <p>{firestoreSyncError}</p>
+                <button
+                  type="button"
+                  onClick={onRetryFirestoreSync}
+                  className="inline-flex items-center gap-1 font-semibold text-amber-950 underline underline-offset-2 hover:text-amber-800"
+                >
+                  <RefreshCw className="h-3 w-3" />
+                  Coba Sinkron Ulang
+                </button>
+              </div>
             )}
           </div>
         </div>
@@ -414,11 +507,19 @@ export const LynkIntegrationView: React.FC<LynkIntegrationViewProps> = ({
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="text-xs text-emerald-700 font-medium">
-                {settingsSavedMsg && (
+              <div
+                className={`text-xs font-medium ${
+                  settingsFeedback?.type === 'error' ? 'text-red-700' : 'text-emerald-700'
+                }`}
+              >
+                {settingsFeedback && (
                   <span className="inline-flex items-center gap-1.5">
-                    <CheckCircle2 className="h-3.5 w-3.5" />
-                    {settingsSavedMsg}
+                    {settingsFeedback.type === 'error' ? (
+                      <AlertCircle className="h-3.5 w-3.5" />
+                    ) : (
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                    )}
+                    {settingsFeedback.text}
                   </span>
                 )}
               </div>

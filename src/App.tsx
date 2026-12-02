@@ -32,6 +32,7 @@ import {
 } from './engine/simulation';
 import {
   auth,
+  formatFirestoreSyncError,
   getStoreIntegrationFromFirestore,
   markTransactionResolvedInFirestore,
   saveLynkTransactionToFirestore,
@@ -173,6 +174,8 @@ export default function App() {
   const [user, setUser] = useState<User | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
   const [firestoreConnected, setFirestoreConnected] = useState(false);
+  const [firestoreSyncError, setFirestoreSyncError] = useState<string | null>(null);
+  const [firestoreSyncVersion, setFirestoreSyncVersion] = useState(0);
 
   const userRef = useRef<User | null>(null);
   const processedOrderIdsRef = useRef<Set<string>>(
@@ -189,62 +192,98 @@ export default function App() {
     const unsubscribe = onAuthStateChanged(auth, (nextUser) => {
       setUser(nextUser);
       setAuthLoading(false);
+      if (!nextUser) {
+        setFirestoreSyncError(null);
+      }
     });
     return () => unsubscribe();
   }, []);
 
   // Subscribe to owner-scoped Firestore collections when signed in
   useEffect(() => {
-    if (!user || !user.emailVerified) return;
+    if (!user) return;
+    if (!user.emailVerified) {
+      setFirestoreSyncError(
+        'Email akun Google Anda belum terverifikasi sehingga sinkronisasi Cloud Firestore tidak dapat diaktifkan.'
+      );
+      return;
+    }
 
-    const unsubTx = subscribeUserTransactions(user.uid, (rows) => {
-      const mapped: LynkWebhookOrder[] = rows.map((r) => ({
-        id: r.id,
-        referenceId: r.referenceId,
-        eventType: 'payment.received',
-        productTitle: r.productTitle,
-        buyerName: r.buyerName,
-        buyerEmail: r.buyerEmail,
-        buyerPhone: r.buyerPhone,
-        amount: r.amount,
-        paymentMethod: r.paymentMethod,
-        receivedAt: r.receivedAt,
-        source: r.source,
-        verifiedSignature: r.verifiedSignature,
-        supportStatus: r.supportStatus,
-        autoReplyText: r.autoReplyText,
-      }));
-      for (const item of mapped) {
-        processedOrderIdsRef.current.add(item.referenceId);
-      }
-      setWebhookOrders(mapped);
-    });
+    setFirestoreSyncError(null);
+    let active = true;
 
-    const unsubProj = subscribeUserProjects(user.uid, (cloudProjects) => {
-      if (cloudProjects.length === 0) return;
-      setState((prev) => {
-        const existingIds = new Set(cloudProjects.map((p) => p.id));
-        const remaining = prev.projects.filter((p) => !existingIds.has(p.id));
-        return {
-          ...prev,
-          projects: [...cloudProjects, ...remaining],
-        };
-      });
-    });
+    const handleSyncError = (err: Error) => {
+      if (!active) return;
+      setFirestoreSyncError(formatFirestoreSyncError(err));
+    };
+
+    const unsubTx = subscribeUserTransactions(
+      user.uid,
+      (rows) => {
+        if (!active) return;
+        setFirestoreSyncError(null);
+        const mapped: LynkWebhookOrder[] = rows.map((r) => ({
+          id: r.id,
+          referenceId: r.referenceId,
+          eventType: 'payment.received',
+          productTitle: r.productTitle,
+          buyerName: r.buyerName,
+          buyerEmail: r.buyerEmail,
+          buyerPhone: r.buyerPhone,
+          amount: r.amount,
+          paymentMethod: r.paymentMethod,
+          receivedAt: r.receivedAt,
+          source: r.source,
+          verifiedSignature: r.verifiedSignature,
+          supportStatus: r.supportStatus,
+          autoReplyText: r.autoReplyText,
+        }));
+        for (const item of mapped) {
+          processedOrderIdsRef.current.add(item.referenceId);
+        }
+        setWebhookOrders((prev) => {
+          const cloudIds = new Set(mapped.map((m) => m.referenceId));
+          const localOnly = prev.filter((o) => !cloudIds.has(o.referenceId));
+          return [...mapped, ...localOnly].slice(0, 100);
+        });
+      },
+      handleSyncError
+    );
+
+    const unsubProj = subscribeUserProjects(
+      user.uid,
+      (cloudProjects) => {
+        if (!active) return;
+        setFirestoreSyncError(null);
+        if (cloudProjects.length === 0) return;
+        setState((prev) => {
+          const existingIds = new Set(cloudProjects.map((p) => p.id));
+          const remaining = prev.projects.filter((p) => !existingIds.has(p.id));
+          return {
+            ...prev,
+            projects: [...cloudProjects, ...remaining],
+          };
+        });
+      },
+      handleSyncError
+    );
 
     getStoreIntegrationFromFirestore(user.uid)
       .then((saved) => {
+        if (!active) return;
         if (saved) setStoreSettings(saved);
       })
-      .catch(() => {
-        // Handled by handleFirestoreError logging
+      .catch((err) => {
+        if (!active) return;
+        setFirestoreSyncError(formatFirestoreSyncError(err));
       });
 
     return () => {
+      active = false;
       unsubTx();
       unsubProj();
     };
-  }, [user]);
+  }, [user, firestoreSyncVersion]);
 
   // Process incoming Lynk.id webhook event once (from SSE stream, initial fetch, or simulator)
   const handleIncomingWebhookOrder = useCallback((order: LynkWebhookOrder) => {
@@ -271,8 +310,8 @@ export default function App() {
 
     const activeUser = userRef.current;
     if (activeUser && activeUser.emailVerified) {
-      saveLynkTransactionToFirestore(activeUser.uid, order).catch(() => {
-        // Error context logged via handleFirestoreError
+      saveLynkTransactionToFirestore(activeUser.uid, order).catch((err) => {
+        setFirestoreSyncError(formatFirestoreSyncError(err));
       });
     }
   }, []);
@@ -409,7 +448,14 @@ export default function App() {
   const handleSaveStoreSettings = async (next: StoreIntegrationSettings) => {
     setStoreSettings(next);
     if (user && user.emailVerified) {
-      await saveStoreIntegrationToFirestore(user.uid, next);
+      try {
+        await saveStoreIntegrationToFirestore(user.uid, next);
+        setFirestoreSyncError(null);
+      } catch (err) {
+        const msg = formatFirestoreSyncError(err);
+        setFirestoreSyncError(msg);
+        throw new Error(msg);
+      }
     }
   };
 
@@ -418,7 +464,12 @@ export default function App() {
       prev.map((o) => (o.referenceId === orderId ? { ...o, supportStatus: 'resolved' } : o))
     );
     if (user && user.emailVerified) {
-      await markTransactionResolvedInFirestore(user.uid, orderId, replyText);
+      try {
+        await markTransactionResolvedInFirestore(user.uid, orderId, replyText);
+        setFirestoreSyncError(null);
+      } catch (err) {
+        setFirestoreSyncError(formatFirestoreSyncError(err));
+      }
     }
   };
 
@@ -616,6 +667,7 @@ export default function App() {
               user={user}
               authLoading={authLoading}
               firestoreConnected={firestoreConnected}
+              firestoreSyncError={firestoreSyncError}
               projects={state.projects}
               webhookOrders={webhookOrders}
               storeSettings={storeSettings}
@@ -624,6 +676,11 @@ export default function App() {
               }}
               onSignOut={async () => {
                 await signOutUser();
+              }}
+              onRetryFirestoreSync={() => {
+                setFirestoreSyncError(null);
+                testConnection().then((ok) => setFirestoreConnected(ok));
+                setFirestoreSyncVersion((v) => v + 1);
               }}
               onSaveSettings={handleSaveStoreSettings}
               onMarkOrderResolved={handleMarkOrderResolved}

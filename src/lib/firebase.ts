@@ -13,7 +13,6 @@ import {
   getDocFromServer,
   getFirestore,
   onSnapshot,
-  orderBy,
   query,
   serverTimestamp,
   setDoc,
@@ -22,11 +21,25 @@ import {
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 import { Project, ProjectCategory, ProjectStageKey } from '../types/office';
+import {
+  formatFirebaseAuthError,
+  formatFirestoreSyncError,
+  FormattedAuthError,
+  sanitizeFirestoreDocId,
+  sanitizeStoreSlug,
+  sortByTimestampDesc,
+} from './firebaseHelpers';
+
+export { formatFirebaseAuthError, formatFirestoreSyncError, sanitizeStoreSlug };
+export type { FormattedAuthError };
 
 const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
+auth.useDeviceLanguage();
+
 export const googleProvider = new GoogleAuthProvider();
+googleProvider.setCustomParameters({ prompt: 'select_account' });
 
 export enum OperationType {
   CREATE = 'create',
@@ -127,31 +140,36 @@ export interface StoreIntegrationSettings {
   whatsappTemplate: string;
 }
 
-function sanitizeDocId(raw: string): string {
-  const cleaned = raw.replace(/[^a-zA-Z0-9_\-]/g, '-').slice(0, 80);
-  return cleaned.length >= 3 ? cleaned : `id-${Date.now()}`;
-}
-
 export async function saveLynkTransactionToFirestore(
   userId: string,
   tx: Omit<PersistedLynkTransaction, 'ownerId'>
 ): Promise<void> {
-  const txId = sanitizeDocId(tx.referenceId || tx.id);
+  const txId = sanitizeFirestoreDocId(tx.referenceId || tx.id, 'tx');
   const path = `users/${userId}/transactions/${txId}`;
+  const ref = doc(db, 'users', userId, 'transactions', txId);
   try {
-    await setDoc(doc(db, 'users', userId, 'transactions', txId), {
+    const existingSnap = await getDoc(ref);
+    if (existingSnap.exists()) {
+      return;
+    }
+    const cleanTitle = (tx.productTitle || '').trim().slice(0, 160);
+    const cleanBuyer = (tx.buyerName || '').trim().slice(0, 120);
+    await setDoc(ref, {
       ownerId: userId,
       referenceId: txId,
-      productTitle: tx.productTitle.slice(0, 160),
-      buyerName: tx.buyerName.slice(0, 120) || 'Pembeli Lynk.id',
-      buyerEmail: tx.buyerEmail.slice(0, 160),
-      buyerPhone: tx.buyerPhone.slice(0, 32),
+      productTitle: cleanTitle.length >= 2 ? cleanTitle : 'Produk Digital Lynk.id',
+      buyerName: cleanBuyer.length >= 1 ? cleanBuyer : 'Pembeli Lynk.id',
+      buyerEmail: (tx.buyerEmail || '').trim().slice(0, 160),
+      buyerPhone: (tx.buyerPhone || '').trim().slice(0, 32),
       amount: Math.min(1_000_000_000, Math.max(0, Math.round(tx.amount))),
-      paymentMethod: (tx.paymentMethod || 'QRIS').slice(0, 40),
+      paymentMethod: ((tx.paymentMethod || '').trim() || 'QRIS').slice(0, 40),
       source: tx.source === 'lynk_webhook' ? 'lynk_webhook' : 'simulator',
       verifiedSignature: Boolean(tx.verifiedSignature),
-      supportStatus: tx.supportStatus,
-      autoReplyText: tx.autoReplyText.slice(0, 1000),
+      supportStatus:
+        tx.supportStatus === 'resolved' || tx.supportStatus === 'pending'
+          ? tx.supportStatus
+          : 'auto_replied',
+      autoReplyText: (tx.autoReplyText || '').slice(0, 1000),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -165,12 +183,20 @@ export async function markTransactionResolvedInFirestore(
   txId: string,
   autoReplyText: string
 ): Promise<void> {
-  const cleanId = sanitizeDocId(txId);
+  const cleanId = sanitizeFirestoreDocId(txId, 'tx');
   const path = `users/${userId}/transactions/${cleanId}`;
+  const ref = doc(db, 'users', userId, 'transactions', cleanId);
   try {
-    await updateDoc(doc(db, 'users', userId, 'transactions', cleanId), {
+    const snap = await getDoc(ref);
+    if (!snap.exists()) {
+      return;
+    }
+    if (snap.data()?.supportStatus === 'resolved') {
+      return;
+    }
+    await updateDoc(ref, {
       supportStatus: 'resolved',
-      autoReplyText: autoReplyText.slice(0, 1000),
+      autoReplyText: (autoReplyText || '').slice(0, 1000),
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
@@ -180,47 +206,65 @@ export async function markTransactionResolvedInFirestore(
 
 export function subscribeUserTransactions(
   userId: string,
-  onData: (items: PersistedLynkTransaction[]) => void
+  onData: (items: PersistedLynkTransaction[]) => void,
+  onError?: (err: Error) => void
 ): () => void {
   const path = `users/${userId}/transactions`;
+  // Query filters only on ownerId (no composite index required); newest-first sorting runs in JS.
   const q = query(
     collection(db, 'users', userId, 'transactions'),
-    where('ownerId', '==', userId),
-    orderBy('createdAt', 'desc')
+    where('ownerId', '==', userId)
   );
   return onSnapshot(
     q,
     (snapshot) => {
-      const rows: PersistedLynkTransaction[] = snapshot.docs.map((d) => {
+      const rows = snapshot.docs.map((d) => {
         const data = d.data();
+        const createdMs =
+          data.createdAt && typeof data.createdAt.toMillis === 'function'
+            ? data.createdAt.toMillis()
+            : Date.now();
         const createdIso =
           data.createdAt && typeof data.createdAt.toDate === 'function'
             ? data.createdAt.toDate().toISOString()
-            : new Date().toISOString();
+            : new Date(createdMs).toISOString();
         return {
-          id: d.id,
-          ownerId: String(data.ownerId ?? userId),
-          referenceId: String(data.referenceId ?? d.id),
-          productTitle: String(data.productTitle ?? ''),
-          buyerName: String(data.buyerName ?? ''),
-          buyerEmail: String(data.buyerEmail ?? ''),
-          buyerPhone: String(data.buyerPhone ?? ''),
-          amount: Number(data.amount ?? 0),
-          paymentMethod: String(data.paymentMethod ?? 'QRIS'),
-          source: data.source === 'lynk_webhook' ? 'lynk_webhook' : 'simulator',
-          verifiedSignature: Boolean(data.verifiedSignature),
-          supportStatus:
-            data.supportStatus === 'resolved' || data.supportStatus === 'pending'
+          createdMs,
+          item: {
+            id: d.id,
+            ownerId: String(data.ownerId ?? userId),
+            referenceId: String(data.referenceId ?? d.id),
+            productTitle: String(data.productTitle ?? ''),
+            buyerName: String(data.buyerName ?? ''),
+            buyerEmail: String(data.buyerEmail ?? ''),
+            buyerPhone: String(data.buyerPhone ?? ''),
+            amount: Number(data.amount ?? 0),
+            paymentMethod: String(data.paymentMethod ?? 'QRIS'),
+            source: (data.source === 'lynk_webhook' ? 'lynk_webhook' : 'simulator') as
+              | 'lynk_webhook'
+              | 'simulator',
+            verifiedSignature: Boolean(data.verifiedSignature),
+            supportStatus: (data.supportStatus === 'resolved' || data.supportStatus === 'pending'
               ? data.supportStatus
-              : 'auto_replied',
-          autoReplyText: String(data.autoReplyText ?? ''),
-          receivedAt: createdIso,
+              : 'auto_replied') as 'pending' | 'auto_replied' | 'resolved',
+            autoReplyText: String(data.autoReplyText ?? ''),
+            receivedAt: createdIso,
+          },
         };
       });
-      onData(rows);
+      const sorted = sortByTimestampDesc(rows, (r) => r.createdMs).map((r) => r.item);
+      onData(sorted);
     },
     (error) => {
-      handleFirestoreError(error, OperationType.LIST, path);
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (structuredErr) {
+        if (onError) {
+          onError(structuredErr instanceof Error ? structuredErr : new Error(String(structuredErr)));
+        } else {
+          throw structuredErr;
+        }
+      }
     }
   );
 }
@@ -229,13 +273,20 @@ export async function saveProjectToFirestore(
   userId: string,
   project: Project
 ): Promise<void> {
-  const projectId = sanitizeDocId(project.id);
+  const projectId = sanitizeFirestoreDocId(project.id, 'proj');
   const path = `users/${userId}/projects/${projectId}`;
+  const ref = doc(db, 'users', userId, 'projects', projectId);
   try {
-    await setDoc(doc(db, 'users', userId, 'projects', projectId), {
+    const existingSnap = await getDoc(ref);
+    if (existingSnap.exists()) {
+      return;
+    }
+    const cleanTitle = (project.title || '').trim().slice(0, 160);
+    const cleanSlug = (project.lynkSlug || '').trim().slice(0, 160);
+    await setDoc(ref, {
       ownerId: userId,
-      title: project.title.slice(0, 160),
-      lynkSlug: project.lynkSlug.slice(0, 160),
+      title: cleanTitle.length >= 3 ? cleanTitle : 'Proyek Digital Lynk.id',
+      lynkSlug: cleanSlug.length >= 3 ? cleanSlug : 'lynk.id/produk-digital',
       category: project.category,
       price: Math.min(1_000_000_000, Math.max(10000, Math.round(project.price))),
       targetSales: Math.min(1_000_000, Math.max(10, Math.round(project.targetSales))),
@@ -256,46 +307,63 @@ export async function saveProjectToFirestore(
 
 export function subscribeUserProjects(
   userId: string,
-  onData: (projects: Project[]) => void
+  onData: (projects: Project[]) => void,
+  onError?: (err: Error) => void
 ): () => void {
   const path = `users/${userId}/projects`;
+  // Query filters only on ownerId (no composite index required); newest-first sorting runs in JS.
   const q = query(
     collection(db, 'users', userId, 'projects'),
-    where('ownerId', '==', userId),
-    orderBy('createdAt', 'desc')
+    where('ownerId', '==', userId)
   );
   return onSnapshot(
     q,
     (snapshot) => {
-      const items: Project[] = snapshot.docs.map((d) => {
+      const rows = snapshot.docs.map((d) => {
         const data = d.data();
+        const createdMs =
+          data.createdAt && typeof data.createdAt.toMillis === 'function'
+            ? data.createdAt.toMillis()
+            : Date.now();
         const createdAt =
           data.createdAt && typeof data.createdAt.toDate === 'function'
             ? data.createdAt.toDate().toISOString().slice(0, 10)
-            : '2026-12-01';
+            : new Date(createdMs).toISOString().slice(0, 10);
         return {
-          id: d.id,
-          title: String(data.title ?? ''),
-          lynkSlug: String(data.lynkSlug ?? ''),
-          category: (data.category as ProjectCategory) ?? 'E-Book',
-          price: Number(data.price ?? 99000),
-          targetSales: Number(data.targetSales ?? 100),
-          currentSales: Number(data.currentSales ?? 0),
-          currentStage: (data.currentStage as ProjectStageKey | 'completed') ?? 'curation',
-          stages: {
-            curation: Number(data.curationProgress ?? 0),
-            marketing: Number(data.marketingProgress ?? 0),
-            transactions: Number(data.transactionsProgress ?? 0),
-            support: Number(data.supportProgress ?? 0),
+          createdMs,
+          project: {
+            id: d.id,
+            title: String(data.title ?? ''),
+            lynkSlug: String(data.lynkSlug ?? ''),
+            category: (data.category as ProjectCategory) ?? 'E-Book',
+            price: Number(data.price ?? 99000),
+            targetSales: Number(data.targetSales ?? 100),
+            currentSales: Number(data.currentSales ?? 0),
+            currentStage: (data.currentStage as ProjectStageKey | 'completed') ?? 'curation',
+            stages: {
+              curation: Number(data.curationProgress ?? 0),
+              marketing: Number(data.marketingProgress ?? 0),
+              transactions: Number(data.transactionsProgress ?? 0),
+              support: Number(data.supportProgress ?? 0),
+            },
+            priority: (data.priority === 'Tinggi' ? 'Tinggi' : 'Normal') as 'Tinggi' | 'Normal',
+            createdAt,
           },
-          priority: data.priority === 'Tinggi' ? 'Tinggi' : 'Normal',
-          createdAt,
         };
       });
-      onData(items);
+      const sorted = sortByTimestampDesc(rows, (r) => r.createdMs).map((r) => r.project);
+      onData(sorted);
     },
     (error) => {
-      handleFirestoreError(error, OperationType.LIST, path);
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (structuredErr) {
+        if (onError) {
+          onError(structuredErr instanceof Error ? structuredErr : new Error(String(structuredErr)));
+        } else {
+          throw structuredErr;
+        }
+      }
     }
   );
 }
@@ -305,7 +373,7 @@ export async function saveStoreIntegrationToFirestore(
   settings: StoreIntegrationSettings
 ): Promise<void> {
   const path = `users/${userId}/settings/lynk`;
-  const cleanSlug = settings.storeSlug.replace(/[^a-zA-Z0-9_\-]/g, '').slice(0, 64) || 'kantorlynk';
+  const cleanSlug = sanitizeStoreSlug(settings.storeSlug);
   try {
     const ref = doc(db, 'users', userId, 'settings', 'lynk');
     const existingSnap = await getDoc(ref);
@@ -314,7 +382,7 @@ export async function saveStoreIntegrationToFirestore(
         storeSlug: cleanSlug,
         autoSupportReply: Boolean(settings.autoSupportReply),
         autoOptimize: Boolean(settings.autoOptimize),
-        whatsappTemplate: settings.whatsappTemplate.slice(0, 500),
+        whatsappTemplate: (settings.whatsappTemplate || '').slice(0, 500),
         updatedAt: serverTimestamp(),
       });
     } else {
@@ -323,7 +391,7 @@ export async function saveStoreIntegrationToFirestore(
         storeSlug: cleanSlug,
         autoSupportReply: Boolean(settings.autoSupportReply),
         autoOptimize: Boolean(settings.autoOptimize),
-        whatsappTemplate: settings.whatsappTemplate.slice(0, 500),
+        whatsappTemplate: (settings.whatsappTemplate || '').slice(0, 500),
         updatedAt: serverTimestamp(),
       });
     }
@@ -341,7 +409,7 @@ export async function getStoreIntegrationFromFirestore(
     if (!snap.exists()) return null;
     const data = snap.data();
     return {
-      storeSlug: String(data.storeSlug ?? 'kantorlynk'),
+      storeSlug: sanitizeStoreSlug(String(data.storeSlug ?? 'kantorlynk')),
       autoSupportReply: Boolean(data.autoSupportReply ?? true),
       autoOptimize: Boolean(data.autoOptimize ?? true),
       whatsappTemplate: String(data.whatsappTemplate ?? ''),

@@ -113,11 +113,17 @@ app.get('/api/integrations/lynk/status', (_req, res) => {
   const storeSlug = (process.env.LYNK_STORE_SLUG || 'kantorlynk')
     .replace(/[^a-zA-Z0-9_\-]/g, '')
     .slice(0, 64);
+  const rawAppUrl = process.env.APP_URL?.trim();
+  const appUrl =
+    rawAppUrl && rawAppUrl !== 'MY_APP_URL' && /^https?:\/\//i.test(rawAppUrl)
+      ? rawAppUrl.replace(/\/+$/, '')
+      : '';
 
   res.json({
     merchantKeyConfigured: Boolean(merchantKey && merchantKey.length > 0),
     storeSlug: storeSlug || 'kantorlynk',
     webhookPath: '/api/webhooks/lynk',
+    appUrl,
     recentEventsCount: recentWebhookEvents.length,
   });
 });
